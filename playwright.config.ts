@@ -53,6 +53,9 @@ export default defineConfig({
         ? "SB-Mid-client-e2e-dummy"
         : "",
       ORDER_WRITE_SECRET: process.env.E2E_CHECKOUT ? "e2e-dummy-secret" : "",
+      MIDTRANS_SIGNATURE_KEY: process.env.E2E_CHECKOUT
+        ? "e2e-dummy-signature-key"
+        : "",
       NEXT_PUBLIC_SUPABASE_URL: process.env.E2E_SUPABASE_URL ?? "",
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: process.env.E2E_SUPABASE_URL
         ? "sb_publishable_e2e_unreachable"

@@ -293,8 +293,10 @@ so. Only the sandbox hosts are in the code (`app.sandbox.midtrans.com`,
 3. `/orders/<id>` asks Midtrans for the status once on load (`refreshOrder`),
    and has **Check payment status** and **Continue payment**. This is the main
    path: it works on localhost and previews.
-4. The **notification URL** `/api/midtrans/notification` checks the signature,
-   the amount, then confirms with the status API. A Vercel preview is behind
+4. The **notification URL** `/api/midtrans/notification` checks the signature
+   (with the **Signature Secret Key**, `MIDTRANS_SIGNATURE_KEY`: Midtrans's
+   change of 28 Oct 2026, see HANDOFF.md §15), the amount, then confirms with
+   the status API. A Vercel preview is behind
    Vercel's login, so Midtrans can only reach it on production.
 
 **Trusted writes without a service-role key.** Nobody can insert, update or
@@ -313,8 +315,11 @@ spam cap allows 5 pending orders per account per hour.
 | `MIDTRANS_SERVER_KEY`             | **secret**, server only (type Secret) | Midtrans dashboard (sandbox) → Settings → Access Keys |
 | `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` | public by design (type Config)        | Same page, Client Key                                 |
 | `ORDER_WRITE_SECRET`              | **secret**, server only (type Secret) | Made locally, below. 32 random bytes.                 |
+| `MIDTRANS_SIGNATURE_KEY`          | **secret**, server only (type Secret) | Access Keys page, Signature Secret Key                |
 
-All three, plus the two Supabase settings, or checkout stays off.
+The first three, plus the two Supabase settings, or checkout stays off.
+`MIDTRANS_SIGNATURE_KEY` is only for the notification route: without it
+checkout works, but every notification is refused (403).
 
 ### Setting it up
 
@@ -343,8 +348,9 @@ checkout is off there. Step 5 waits until it's turned on.
    ```
 
 4. **Vercel → Settings → Environment Variables**, environment **Preview**:
-   `MIDTRANS_SERVER_KEY` and `ORDER_WRITE_SECRET` as **Secret** (copy the
-   secret from `.env.local`), `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` as **Config**.
+   `MIDTRANS_SERVER_KEY`, `ORDER_WRITE_SECRET` and `MIDTRANS_SIGNATURE_KEY` as
+   **Secret** (copy the secret from `.env.local`),
+   `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` as **Config**.
    Then redeploy the preview (the checkout switch is read at build time).
 5. **Production only, later:** Midtrans dashboard → Settings → Configuration →
    Payment Notification URL = `https://corespec-eight.vercel.app/api/midtrans/notification`.

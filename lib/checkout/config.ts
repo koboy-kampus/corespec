@@ -2,8 +2,11 @@ import "server-only";
 import { supabaseConfig } from "@/lib/supabase/config";
 
 /**
- * The checkout simulation (Phase 17a) switches on only when all three Midtrans
- * settings and the Supabase settings are present (see .env.example). Without
+ * The checkout simulation (Phase 17a) switches on only when the three Midtrans
+ * settings below (server key, client key, write secret) and the Supabase
+ * settings are present (see .env.example). The fourth, MIDTRANS_SIGNATURE_KEY,
+ * is only for the notification route: without it checkout still works and
+ * every notification is refused (lib/checkout/service.ts). Without
  * them the site is exactly as before: no Checkout button, no order pages and no
  * request to Midtrans.
  *
@@ -11,8 +14,14 @@ import { supabaseConfig } from "@/lib/supabase/config";
  * production host), so even a production key couldn't charge anyone.
  */
 export interface CheckoutConfig {
-  /** MIDTRANS_SERVER_KEY: secret, server only. */
+  /** MIDTRANS_SERVER_KEY: secret, server only. Snap and the status API. */
   serverKey: string;
+  /**
+   * MIDTRANS_SIGNATURE_KEY: secret, server only. Midtrans dashboard → Settings
+   * → Access Keys → Signature Secret Key. Since 28 Oct 2026 Midtrans signs
+   * notifications with it instead of the server key. Null when not set.
+   */
+  signatureKey: string | null;
   /** NEXT_PUBLIC_MIDTRANS_CLIENT_KEY: public by design (it goes in the snap.js tag). */
   clientKey: string;
   /** ORDER_WRITE_SECRET: secret, server only. The database keeps its SHA-256. */
@@ -50,7 +59,8 @@ export function checkoutConfig(): CheckoutConfig | null {
   const writeSecret = readSetting("ORDER_WRITE_SECRET");
   if (!serverKey || !clientKey || !writeSecret || !supabaseConfig())
     return null;
-  return { serverKey, clientKey, writeSecret };
+  const signatureKey = readSetting("MIDTRANS_SIGNATURE_KEY") || null;
+  return { serverKey, clientKey, writeSecret, signatureKey };
 }
 
 export function isCheckoutConfigured(): boolean {
