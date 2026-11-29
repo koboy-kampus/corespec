@@ -5,6 +5,7 @@ import type { OrderRow, OrderStatus } from "@/types/supabase";
 import { snapRequestBody } from "./midtrans";
 import {
   handleNotification,
+  resetSignatureKeyWarning,
   OrderLimitError,
   OrderNoTakenError,
   refreshOrder,
@@ -25,6 +26,7 @@ const config = {
   serverKey: "SB-Mid-server-UNIT-TEST",
   clientKey: "SB-Mid-client-UNIT-TEST",
   writeSecret: "unit-test-secret",
+  signatureKey: "unit-test-signature-secret-key",
 };
 const alice = {
   id: "a0000000-0000-4000-8000-000000000001",
@@ -477,7 +479,7 @@ describe("handleNotification", () => {
     gross_amount: string;
   }) =>
     createHash("sha512")
-      .update(b.order_id + b.status_code + b.gross_amount + config.serverKey)
+      .update(b.order_id + b.status_code + b.gross_amount + config.signatureKey)
       .digest("hex");
   const notification = (
     order: OrderRow,
@@ -495,6 +497,38 @@ describe("handleNotification", () => {
     };
     return { ...b, signature_key: sign(b) };
   };
+
+  it("refuses a notification signed with the server key (Midtrans's old scheme)", async () => {
+    const store = new MemoryStore();
+    const order = await newOrder(store);
+    const n = { ...notification(order, "settlement") };
+    n.signature_key = createHash("sha512")
+      .update(n.order_id + n.status_code + n.gross_amount + config.serverKey)
+      .digest("hex");
+    expect(await handleNotification({ config, store }, n)).toMatchObject({
+      status: 403,
+      note: "bad signature",
+    });
+    expect(store.rows[0].status).toBe("pending");
+  });
+
+  it("refuses every notification without MIDTRANS_SIGNATURE_KEY, warning once", async () => {
+    resetSignatureKeyWarning();
+    const store = new MemoryStore();
+    const order = await newOrder(store);
+    const noKey = { ...config, signatureKey: null };
+    for (let i = 0; i < 2; i++)
+      expect(
+        await handleNotification(
+          { config: noKey, store },
+          notification(order, "settlement"),
+        ),
+      ).toMatchObject({ status: 403, note: "no signature key" });
+    expect(store.rows[0].status).toBe("pending");
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      ["[midtrans] MIDTRANS_SIGNATURE_KEY not set"],
+    ]);
+  });
 
   it("refuses a bad signature with 403 and changes nothing (and logs no secrets)", async () => {
     const store = new MemoryStore();
@@ -526,6 +560,7 @@ describe("handleNotification", () => {
     expect(store.rows[0].status).toBe("pending");
     const logged = JSON.stringify(vi.mocked(console.warn).mock.calls);
     expect(logged).not.toContain(config.serverKey);
+    expect(logged).not.toContain(config.signatureKey);
     expect(logged).not.toContain(n.signature_key);
     expect(await handleNotification({ config, store }, "nope")).toMatchObject({
       status: 400,

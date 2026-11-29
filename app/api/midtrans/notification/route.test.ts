@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  */
 
 const KEY = "SB-Mid-server-ROUTE-TEST";
+const SIGNATURE_KEY = "route-test-signature-secret-key";
 const setPayment = vi.fn();
 
 vi.mock("@/lib/checkout/store", () => ({
@@ -22,6 +23,7 @@ const ENV = {
   MIDTRANS_SERVER_KEY: KEY,
   NEXT_PUBLIC_MIDTRANS_CLIENT_KEY: "SB-Mid-client-ROUTE-TEST",
   ORDER_WRITE_SECRET: "route-test-secret",
+  MIDTRANS_SIGNATURE_KEY: SIGNATURE_KEY,
   NEXT_PUBLIC_SUPABASE_URL: "https://abcdefgh.supabase.co",
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test",
 };
@@ -37,12 +39,18 @@ const post = async (body: string) => {
   );
 };
 
-const signed = (o: Record<string, string>) => ({
+const signed = (o: Record<string, string>, key: string = SIGNATURE_KEY) => ({
   ...o,
   signature_key: createHash("sha512")
-    .update(o.order_id + o.status_code + o.gross_amount + KEY)
+    .update(o.order_id + o.status_code + o.gross_amount + key)
     .digest("hex"),
 });
+
+const body = {
+  order_id: "CS-SIG",
+  status_code: "200",
+  gross_amount: "1.00",
+};
 
 beforeEach(() => {
   for (const [k, v] of Object.entries(ENV)) vi.stubEnv(k, v);
@@ -96,20 +104,12 @@ describe("POST /api/midtrans/notification", () => {
   });
 
   for (const [label, padded] of [
-    [
-      "a trailing newline",
-      `${KEY}
-`,
-    ],
-    ["a trailing space", `${KEY} `],
-    [
-      "surrounding whitespace",
-      ` 	${KEY}
-`,
-    ],
+    ["a trailing newline", `${SIGNATURE_KEY}\n`],
+    ["a trailing space", `${SIGNATURE_KEY} `],
+    ["surrounding whitespace", ` \t${SIGNATURE_KEY}\r\n`],
   ] as const)
-    it(`still verifies a signed notification when the server key has ${label}`, async () => {
-      vi.stubEnv("MIDTRANS_SERVER_KEY", padded);
+    it(`still verifies a signed notification when the signature key has ${label}`, async () => {
+      vi.stubEnv("MIDTRANS_SIGNATURE_KEY", padded);
       setPayment.mockResolvedValue(null);
       const res = await post(
         JSON.stringify(
@@ -123,4 +123,26 @@ describe("POST /api/midtrans/notification", () => {
       expect(res.status).toBe(200);
       expect(setPayment).toHaveBeenCalledWith("CS-TRIM", {});
     });
+
+  it("answers 200 to a notification signed with the signature key", async () => {
+    setPayment.mockResolvedValue(null);
+    expect((await post(JSON.stringify(signed(body)))).status).toBe(200);
+    expect(setPayment).toHaveBeenCalledWith("CS-SIG", {});
+  });
+
+  it("answers 403 to a notification signed with the server key", async () => {
+    expect((await post(JSON.stringify(signed(body, KEY)))).status).toBe(403);
+    expect(setPayment).not.toHaveBeenCalled();
+  });
+
+  it("answers 403 and warns when MIDTRANS_SIGNATURE_KEY isn't set", async () => {
+    const { resetSignatureKeyWarning } = await import("@/lib/checkout/service");
+    resetSignatureKeyWarning();
+    vi.stubEnv("MIDTRANS_SIGNATURE_KEY", "");
+    expect((await post(JSON.stringify(signed(body)))).status).toBe(403);
+    expect(setPayment).not.toHaveBeenCalled();
+    expect(vi.mocked(console.warn)).toHaveBeenCalledWith(
+      "[midtrans] MIDTRANS_SIGNATURE_KEY not set",
+    );
+  });
 });

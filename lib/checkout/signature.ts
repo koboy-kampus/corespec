@@ -11,12 +11,15 @@ export interface SignedNotification {
 
 /**
  * Checks a notification's signature_key: SHA-512 hex of order_id +
- * status_code + gross_amount + server key, with gross_amount exactly as the
- * string in the body. Constant-time comparison.
+ * status_code + gross_amount + the Signature Secret Key
+ * (MIDTRANS_SIGNATURE_KEY), with gross_amount exactly as the string in the
+ * body. Constant-time comparison. Until 28 Oct 2026 Midtrans used the server
+ * key here; it now uses the separate Signature Secret Key
+ * (docs.midtrans.com/docs/access-keys).
  */
 export function verifySignature(
   n: SignedNotification,
-  serverKey: string,
+  signatureKey: string,
 ): boolean {
   const { order_id, status_code, gross_amount, signature_key } = n;
   if (
@@ -24,11 +27,11 @@ export function verifySignature(
     typeof status_code !== "string" ||
     typeof gross_amount !== "string" ||
     typeof signature_key !== "string" ||
-    !serverKey
+    !signatureKey
   )
     return false;
   const expected = createHash("sha512")
-    .update(order_id + status_code + gross_amount + serverKey, "utf8")
+    .update(order_id + status_code + gross_amount + signatureKey, "utf8")
     .digest();
   if (!/^[0-9a-fA-F]{128}$/.test(signature_key)) return false;
   return timingSafeEqual(expected, Buffer.from(signature_key, "hex"));

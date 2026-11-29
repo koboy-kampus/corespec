@@ -190,11 +190,12 @@ Phase 17: `components/viewer/capture-frame.tsx` renders a frame and reads the ca
 
 - **Env vars (names only):** as session 3, plus three for checkout. All three and the Supabase settings must be present, or checkout stays off.
 
-| Name                              | Kind                                     | Notes                                                                      |
-| --------------------------------- | ---------------------------------------- | -------------------------------------------------------------------------- |
-| `MIDTRANS_SERVER_KEY`             | **secret**, server only (Vercel: Secret) | Used only in `lib/checkout/` (`import "server-only"`)                      |
-| `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` | public by design (Vercel: Config)        | Goes in the `snap.js` tag                                                  |
-| `ORDER_WRITE_SECRET`              | **secret**, server only (Vercel: Secret) | 32 random bytes, made on Rei's laptop; only its SHA-256 is in the database |
+| Name                              | Kind                                     | Notes                                                                                                               |
+| --------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `MIDTRANS_SERVER_KEY`             | **secret**, server only (Vercel: Secret) | Used only in `lib/checkout/` (`import "server-only"`)                                                               |
+| `NEXT_PUBLIC_MIDTRANS_CLIENT_KEY` | public by design (Vercel: Config)        | Goes in the `snap.js` tag                                                                                           |
+| `ORDER_WRITE_SECRET`              | **secret**, server only (Vercel: Secret) | 32 random bytes, made on Rei's laptop; only its SHA-256 is in the database                                          |
+| `MIDTRANS_SIGNATURE_KEY`          | **secret**, server only (Vercel: Secret) | Midtrans → Access Keys → Signature Secret Key. Only the notification route uses it (§15); checkout works without it |
 
 - **Only the sandbox hosts are in the code** (`app.sandbox.midtrans.com`, `api.sandbox.midtrans.com`). There is no production switch, so even a production key couldn't charge anyone.
 - **Still no service-role key.** Order writes go through two `security definer` functions that refuse any call without the server's secret; `payment_config` has no grants and no policies.
@@ -264,7 +265,7 @@ Sessions 1–3's known false positives (`password` in the account forms, Supabas
 
 1. **Prettier warning in `tests/e2e/mobile-picker.spec.ts`**, from `main`. To be fixed separately, not on this branch.
 2. **Two sandbox checks are still open:** the status API's answer for an order whose pop-up was closed before a method was chosen (the code treats a 404 as "still pending"; tested with mocks only), and what Snap shows for **QRIS above Rp 10.000.000**.
-3. **The webhook is untested against Midtrans itself:** its logic has unit tests, but only production can receive it.
+3. **The webhook** is checked against one real notification (26 Nov, §15) and has unit tests; only production can receive it.
 4. **The receipt's compatibility line uses today's catalogue**, not the one at order time, so it says "checked <today's date>". The prices are the order's snapshot.
 5. **Receipt fonts are the PDF standard fonts** (Latin only): characters they can't draw become "?" (tested). Item names are all Latin today.
 6. **The admin and order pages have no logged-in e2e tests** (they need a real login and a real payment). Their logic has unit tests; `docs/accounts.md` has the manual checklist.
@@ -322,3 +323,13 @@ Sessions 1–3's known false positives (`password` in the account forms, Supabas
 4. 🔍 **Make the Pelanggan Demo account** and rehearse the checkout + verification segment (`docs/demo-script.md`) with two browsers, as Admin CoreSpec 1. Keep the speaker notes (test card, OTP, simulator links) beside the laptop.
 5. **For the PI:** `docs/pi/erd.png`, `use-case.png`, `aktivitas-pembayaran.png`, `aktivitas-verifikasi-admin.png`, the four `struk-contoh-*` PDFs and PNGs (`struk-contoh-belum-verifikasi` vs `struk-contoh-creator-workstation` is the before/after), and the numbers in `docs/pi/angka.md`.
 6. **Merge** PR #9 when Rei decides (deadline: live by Sunday 29 Nov). The demo is recorded a few days before the exam (before 5 Dec).
+
+---
+
+## 15. Midtrans notification signature (the 28 Oct 2026 change)
+
+- **What changed at Midtrans:** since 28 Oct 2026 Midtrans signs payment notifications with the **Signature Secret Key** (dashboard → Settings → Access Keys), not the server key: `signature_key = SHA-512(order_id + status_code + gross_amount + Signature Secret Key)` (docs.midtrans.com/docs/access-keys). The server key is unchanged for Snap and the status API.
+- **What it did here:** every production notification got 403 "bad signature" (orders CS-20261127-TTDSZK and CS-20261128-639H5D), while Snap and the status API worked. Order pages still showed the right status through `refreshOrder` (on load and "Check payment status"), so no payment was lost, just the push update. Trimming the keys (PR #9, 094a65d) didn't help: the key had no whitespace.
+- **The check:** a throwaway local script (not committed, printed only true/false) ran the real 26 Nov notification for `CS-20261125-Y6J9BK` through `verifySignature()` and a plain sha512 one-liner. Both were false with the server key, and both true with the Signature Secret Key.
+- **The fix:** `MIDTRANS_SIGNATURE_KEY` (Secret; set by Rei in `.env.local` and Vercel Production + Preview). `lib/checkout/config.ts` reads it trimmed like the others, but it doesn't switch checkout on or off. `verifySignature()` uses it, and without it the notification route answers 403 and logs `[midtrans] MIDTRANS_SIGNATURE_KEY not set` once per server process.
+- **After merging:** make a sandbox payment on production. The order should turn Paid without opening its page, and the logs should show no "bad signature".

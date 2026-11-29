@@ -273,9 +273,18 @@ export interface NotificationResult {
   note: string;
 }
 
+let warnedNoSignatureKey = false;
+
+/** Test hook: forget that the missing-key warning was logged. */
+export function resetSignatureKeyWarning(): void {
+  warnedNoSignatureKey = false;
+}
+
 /**
- * Handles one notification. A bad signature is a 403; once the signature is
- * good the answer is always 200 (so Midtrans stops retrying), whatever happened
+ * Handles one notification. Without MIDTRANS_SIGNATURE_KEY nothing can be
+ * verified, so every notification is a 403 (one warning per server process);
+ * the order page's "Check payment status" still works. A bad signature is a
+ * 403; once the signature is good the answer is always 200 (so Midtrans stops retrying), whatever happened
  * next. The notification itself is never trusted for the status: the order is
  * checked against the body's amount, then Midtrans's status API is asked, and
  * that answer is applied (with the status rules in the database).
@@ -292,7 +301,14 @@ export async function handleNotification(
   if (!body || typeof body !== "object" || Array.isArray(body))
     return { status: 400, note: "not a JSON object" };
   const n = body as Record<string, unknown>;
-  if (!verifySignature(n, config.serverKey)) {
+  if (!config.signatureKey) {
+    if (!warnedNoSignatureKey) {
+      warnedNoSignatureKey = true;
+      console.warn("[midtrans] MIDTRANS_SIGNATURE_KEY not set");
+    }
+    return { status: 403, note: "no signature key" };
+  }
+  if (!verifySignature(n, config.signatureKey)) {
     console.warn(
       `[midtrans] notification with a bad signature (order_id ${printable(n.order_id)}, status_code ${printable(n.status_code)})`,
     );

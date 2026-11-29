@@ -10,11 +10,13 @@ import { checkoutConfig, readSetting, resetSettingWarnings } from "./config";
 const SERVER = "SB-Mid-server-CONFIG-TEST-abc123";
 const CLIENT = "SB-Mid-client-CONFIG-TEST-def456";
 const SECRET = "config-test-write-secret-789";
+const SIGNATURE = "config-test-signature-key-0ab";
 
 const ENV = {
   MIDTRANS_SERVER_KEY: SERVER,
   NEXT_PUBLIC_MIDTRANS_CLIENT_KEY: CLIENT,
   ORDER_WRITE_SECRET: SECRET,
+  MIDTRANS_SIGNATURE_KEY: SIGNATURE,
   NEXT_PUBLIC_SUPABASE_URL: "https://abcdefgh.supabase.co",
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test",
 };
@@ -37,19 +39,34 @@ describe("checkoutConfig", () => {
       serverKey: SERVER,
       clientKey: CLIENT,
       writeSecret: SECRET,
+      signatureKey: SIGNATURE,
     });
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("trims all three settings", () => {
+  it("trims all four settings", () => {
     vi.stubEnv("MIDTRANS_SERVER_KEY", `${SERVER}\n`);
     vi.stubEnv("NEXT_PUBLIC_MIDTRANS_CLIENT_KEY", ` ${CLIENT} `);
     vi.stubEnv("ORDER_WRITE_SECRET", `\t${SECRET}\r\n`);
+    vi.stubEnv("MIDTRANS_SIGNATURE_KEY", `${SIGNATURE}\n`);
     expect(checkoutConfig()).toEqual({
       serverKey: SERVER,
       clientKey: CLIENT,
       writeSecret: SECRET,
+      signatureKey: SIGNATURE,
     });
+  });
+
+  it("keeps checkout on without MIDTRANS_SIGNATURE_KEY (only the webhook needs it)", () => {
+    for (const missing of ["", " \n"]) {
+      vi.stubEnv("MIDTRANS_SIGNATURE_KEY", missing);
+      expect(checkoutConfig()).toMatchObject({
+        serverKey: SERVER,
+        signatureKey: null,
+      });
+    }
+    vi.stubEnv("MIDTRANS_SIGNATURE_KEY", undefined);
+    expect(checkoutConfig()?.signatureKey).toBeNull();
   });
 
   it("warns once per trimmed setting, naming it but never leaking the value or its length", () => {
