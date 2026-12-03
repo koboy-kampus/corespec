@@ -1,4 +1,5 @@
 import "server-only";
+import { io } from "next/cache";
 import { cookies } from "next/headers";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -28,10 +29,20 @@ export const AUTH_COOKIE_OPTIONS: CookieOptions = {
  * so an expired access token is renewed right there (the builder's sync runs
  * where proxy.ts doesn't). During a Server Component render cookies can't be
  * written, so it skips that; proxy.ts refreshes the session for those pages.
+ *
+ * `await io()` before the client exists: createServerClient subscribes to auth
+ * changes, and supabase-js then emits the initial session a tick later, which
+ * reads the clock (Date.now() in __loadSession). So does every query (it
+ * attaches the access token) and getClaims(). With Cache Components a page is
+ * rendered in stages, and a clock read before the dynamic stage is refused
+ * ("unstable value `Date.now()` while prerendering" on /checkout, /orders,
+ * /orders/[id] and /account). io() waits for the dynamic stage (and stops a
+ * prerender); in Server Actions and Route Handlers it resolves immediately.
  */
 export async function createSupabase(): Promise<Supabase | null> {
   const config = supabaseConfig();
   if (!config) return null;
+  await io();
   const store = await cookies();
   return createServerClient<Database>(config.url, config.key, {
     cookieOptions: AUTH_COOKIE_OPTIONS,
