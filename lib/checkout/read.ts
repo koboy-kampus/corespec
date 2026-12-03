@@ -30,6 +30,54 @@ export async function readMyOrder(
   return (data as OrderRow | null) ?? null;
 }
 
+/**
+ * Pending orders created before `cutoff` (ISO), oldest first: the sweep's
+ * candidates (Phase 21). The visitor's own, or everyone's for an admin (RLS).
+ */
+export async function readStalePending(
+  supabase: Supabase,
+  cutoff: string,
+  limit: number,
+  owner?: string,
+): Promise<OrderRow[]> {
+  let q = supabase
+    .from("orders")
+    .select(ORDER_COLUMNS)
+    .eq("status", "pending")
+    .lte("created_at", cutoff)
+    .order("created_at", { ascending: true })
+    .limit(limit);
+  if (owner) q = q.eq("owner", owner);
+  const { data, error } = await q;
+  if (error) throw new Error(error.message);
+  return (data ?? []) as OrderRow[];
+}
+
+/** How many orders have each status (admins: every order), or null if unknown. */
+export async function countByStatus(
+  supabase: Supabase,
+): Promise<Record<OrderStatus, number> | null> {
+  const statuses: OrderStatus[] = [
+    "pending",
+    "paid",
+    "failed",
+    "expired",
+    "cancelled",
+  ];
+  const counts = await Promise.all(
+    statuses.map((s) =>
+      supabase
+        .from("orders")
+        .select("id", { count: "exact", head: true })
+        .eq("status", s),
+    ),
+  );
+  if (counts.some((c) => c.error)) return null;
+  return Object.fromEntries(
+    statuses.map((s, i) => [s, counts[i].count ?? 0]),
+  ) as Record<OrderStatus, number>;
+}
+
 /** The admin list's filters: a status, or paid orders nobody has verified yet. */
 export type AdminOrderFilter = OrderStatus | "needs-verification";
 

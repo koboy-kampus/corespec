@@ -4,8 +4,14 @@ import { getPreset } from "@/lib/presets";
 import type { OrderRow, OrderStatus } from "@/types/supabase";
 import { snapRequestBody } from "./midtrans";
 import {
+  cancelOrder,
   handleNotification,
+  isStale,
   resetSignatureKeyWarning,
+  staleCutoff,
+  STALE_AFTER_MINUTES,
+  sweepStaleOrders,
+  SWEEP_LIMIT,
   OrderLimitError,
   OrderNoTakenError,
   refreshOrder,
@@ -92,10 +98,13 @@ class MemoryStore implements OrderStore {
     const row = this.rows.find((r) => r.order_no === orderNo);
     if (!row) return null;
     const s = p.status ?? null;
+    // Phase 21: a cancel only gives way to paid.
     const accept =
       s === null ||
       s === row.status ||
-      (row.status !== "paid" && s !== "pending");
+      (row.status !== "paid" &&
+        s !== "pending" &&
+        (row.status !== "cancelled" || s === "paid"));
     if (accept && s) row.status = s;
     if (accept) {
       row.payment_type = p.paymentType ?? row.payment_type;
@@ -664,5 +673,307 @@ describe("handleNotification", () => {
     );
     const signal = calls.at(-1)!.init.signal as AbortSignal;
     expect(signal).toBeInstanceOf(AbortSignal);
+  });
+});
+
+// --- cancelOrder (Phase 21) -----------------------------------------------------
+
+describe("cancelOrder", () => {
+  const cancelReply = (order: OrderRow): Reply => ({
+    status: 200,
+    body: {
+      status_code: "200",
+      status_message: "Success, transaction is canceled",
+      order_id: order.order_no,
+      transaction_status: "cancel",
+    },
+  });
+
+  it("cancels at Midtrans first, then marks the order cancelled", async () => {
+    const store = new MemoryStore();
+    const order = await newOrder(store);
+    replies.push(cancelReply(order));
+    expect(
+      await cancelOrder({ config, store, buyer: alice }, order.id),
+    ).toMatchObject({ ok: true, order: { status: "cancelled" } });
+    expect(calls.at(-1)!.url).toBe(
+      `https://api.sandbox.midtrans.com/v2/${order.order_no}/cancel`,
+    );
+    expect(calls.at(-1)!.init.method).toBe("POST");
+    expect(
+      (calls.at(-1)!.init.headers as Record<string, string>).Authorization,
+    ).toBe(`Basic ${Buffer.from(`${config.serverKey}:`).toString("base64")}`);
+  });
+
+  it("cancels locally when Midtrans has no transaction (404: no method chosen)", async () => {
+    const store = new MemoryStore();
+    const order = await newOrder(store);
+    replies.push({
+      status: 404,
+      body: {
+        status_code: "404",
+        status_message: "Transaction doesn't exist.",
+      },
+    });
+    expect(
+      await cancelOrder({ config, store, buyer: alice }, order.id),
+    ).toMatchObject({ ok: true, order: { status: "cancelled" } });
+    // Midtrans's code in the body on an HTTP 200 means the same.
+    const other = await newOrder(store);
+    replies.push({ status: 200, body: { status_code: "404" } });
+    expect(
+      await cancelOrder({ config, store, buyer: alice }, other.id),
+    ).toMatchObject({ ok: true, order: { status: "cancelled" } });
+  });
+
+  it("when Midtrans refuses (412), records Midtrans's status and says why", async () => {
+    const store = new MemoryStore();
+    const order = await newOrder(store);
+    replies.push(
+      {
+        status: 412,
+        body: {
+          status_code: "412",
+          status_message:
+            "Merchant cannot modify the status of the transaction",
+        },
+      },
+      statusReply(order, "settlement"),
+    );
+    expect(
+      await cancelOrder({ config, store, buyer: alice }, order.id),
+    ).toMatchObject({
+      ok: false,
+      code: "failed",
+      error: expect.stringMatching(/already received this payment/),
+    });
+    expect(store.rows.find((r) => r.id === order.id)!.status).toBe("paid");
+
+    const expired = await newOrder(store);
+    replies.push(
+      { status: 200, body: { status_code: "412" } },
+      statusReply(expired, "expire"),
+    );
+    expect(
+      await cancelOrder({ config, store, buyer: alice }, expired.id),
+    ).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/is expired, so it wasn't cancelled/),
+    });
+  });
+
+  it("only the buyer cancels: not an admin, not someone else", async () => {
+    const store = new MemoryStore();
+    const order = await newOrder(store);
+    const admin = { id: "admin", displayName: "Admin", role: "admin" as const };
+    expect(
+      await cancelOrder(
+        { config, store: store.as(admin), buyer: admin },
+        order.id,
+      ),
+    ).toMatchObject({ ok: false, code: "not-found" });
+    expect(
+      await cancelOrder({ config, store: store.as(bob), buyer: bob }, order.id),
+    ).toMatchObject({ ok: false, code: "not-found" });
+    expect(
+      await cancelOrder({ config, store, buyer: alice }, "not-a-uuid"),
+    ).toMatchObject({ ok: false, code: "not-found" });
+    expect(calls.filter((c) => c.url.endsWith("/cancel"))).toHaveLength(0);
+    expect(store.rows[0].status).toBe("pending");
+  });
+
+  it("refuses an order that isn't pending, without asking Midtrans", async () => {
+    const store = new MemoryStore();
+    const order = await newOrder(store);
+    await store.setPayment(order.order_no, { status: "paid" });
+    expect(
+      await cancelOrder({ config, store, buyer: alice }, order.id),
+    ).toMatchObject({
+      ok: false,
+      code: "failed",
+      error: "This order is already paid.",
+    });
+    expect(calls.filter((c) => c.url.endsWith("/cancel"))).toHaveLength(0);
+  });
+
+  it("leaves the order alone when Midtrans can't be reached", async () => {
+    const store = new MemoryStore();
+    const order = await newOrder(store);
+    replies.push(new TypeError("fetch failed"));
+    expect(
+      await cancelOrder({ config, store, buyer: alice }, order.id),
+    ).toMatchObject({ ok: false, code: "midtrans" });
+    replies.push({ status: 500, body: { status_message: "oops" } });
+    expect(
+      await cancelOrder({ config, store, buyer: alice }, order.id),
+    ).toMatchObject({ ok: false, code: "midtrans" });
+    expect(store.rows[0].status).toBe("pending");
+  });
+
+  it("a cancel sticks: a late expire or deny doesn't undo it, but paid does", async () => {
+    const store = new MemoryStore();
+    const order = await newOrder(store);
+    replies.push(cancelReply(order));
+    await cancelOrder({ config, store, buyer: alice }, order.id);
+    for (const late of ["expire", "deny"]) {
+      replies.push(statusReply(order, late));
+      await refreshOrder({ config, store }, order.id);
+      expect(store.rows[0].status).toBe("cancelled");
+    }
+    replies.push(statusReply(order, "settlement"));
+    await refreshOrder({ config, store }, order.id);
+    expect(store.rows[0].status).toBe("paid");
+  });
+});
+
+// --- Stale pending orders (Phase 21) ------------------------------------------
+
+describe("stale pending orders", () => {
+  const NOW = new Date("2026-12-03T10:00:00.000Z");
+  const minutesAgo = (m: number) =>
+    new Date(NOW.getTime() - m * 60_000).toISOString();
+  /** A pending order created `m` minutes before NOW (a copy, as a page reads it). */
+  async function aged(store: MemoryStore, m: number, buyer = alice) {
+    const order = await newOrder(store, buyer);
+    order.created_at = minutesAgo(m);
+    return { ...order };
+  }
+  const notFound: Reply = {
+    status: 404,
+    body: { status_code: "404", status_message: "Transaction doesn't exist." },
+  };
+
+  it("is stale after the 60-minute payment window plus 10 minutes' grace", () => {
+    expect(STALE_AFTER_MINUTES).toBe(70);
+    expect(
+      isStale({ status: "pending", created_at: minutesAgo(69) }, NOW),
+    ).toBe(false);
+    expect(
+      isStale({ status: "pending", created_at: minutesAgo(70) }, NOW),
+    ).toBe(true);
+    expect(
+      isStale({ status: "pending", created_at: minutesAgo(60 * 24 * 14) }, NOW),
+    ).toBe(true);
+    for (const s of ["paid", "failed", "expired", "cancelled"] as const)
+      expect(isStale({ status: s, created_at: minutesAgo(500) }, NOW)).toBe(
+        false,
+      );
+    expect(staleCutoff(NOW)).toBe("2026-12-03T08:50:00.000Z");
+  });
+
+  it("marks an order with no Midtrans transaction expired (404)", async () => {
+    const store = new MemoryStore();
+    const order = await aged(store, 71);
+    replies.push(notFound);
+    const r = await sweepStaleOrders({ config, store, now: NOW }, [order]);
+    expect(r).toMatchObject({ checked: 1, changed: 1, timedOut: false });
+    expect(r.updated[0]).toMatchObject({ id: order.id, status: "expired" });
+    expect(calls[calls.length - 1].url).toMatch(/\/status$/);
+  });
+
+  it("uses Midtrans's status when there is one: expire, or a late payment", async () => {
+    const store = new MemoryStore();
+    const a = await aged(store, 100);
+    const b = await aged(store, 90);
+    replies.push(statusReply(a, "expire"), statusReply(b, "settlement"));
+    const r = await sweepStaleOrders({ config, store, now: NOW }, [a, b]);
+    expect(r.changed).toBe(2);
+    expect(store.rows.find((o) => o.id === a.id)!.status).toBe("expired");
+    expect(store.rows.find((o) => o.id === b.id)!.status).toBe("paid");
+  });
+
+  it("leaves an order alone while Midtrans still says pending, or before it's stale", async () => {
+    const store = new MemoryStore();
+    const a = await aged(store, 80);
+    const fresh = await aged(store, 30);
+    replies.push(statusReply(a, "pending"));
+    const r = await sweepStaleOrders({ config, store, now: NOW }, [a, fresh]);
+    expect(r).toMatchObject({ checked: 1, changed: 0 });
+    expect(store.rows.every((o) => o.status === "pending")).toBe(true);
+    // Only the stale one was asked about.
+    expect(calls.filter((c) => c.url.endsWith("/status"))).toHaveLength(1);
+  });
+
+  it("resolves at most 5 per load, oldest first", async () => {
+    expect(SWEEP_LIMIT).toBe(5);
+    const store = new MemoryStore();
+    const orders: OrderRow[] = [];
+    // Created in a scattered order; ages 71..77 minutes. Several buyers, as
+    // an admin's sweep sees them (one buyer can't have 7 pending orders).
+    for (const [i, m] of [73, 77, 71, 75, 72, 76, 74].entries())
+      orders.push(
+        await aged(store, m, { ...alice, id: `${alice.id.slice(0, -1)}${i}` }),
+      );
+    for (let i = 0; i < 5; i++) replies.push(notFound);
+    const r = await sweepStaleOrders({ config, store, now: NOW }, orders);
+    expect(r).toMatchObject({ checked: 5, changed: 5 });
+    const asked = calls
+      .filter((c) => c.url.endsWith("/status"))
+      .map((c) => decodeURIComponent(c.url.split("/").at(-2)!));
+    const oldest = [...orders]
+      .sort((x, y) => Date.parse(x.created_at) - Date.parse(y.created_at))
+      .slice(0, 5)
+      .map((o) => o.order_no);
+    expect(asked).toEqual(oldest);
+    // The two youngest are left for the next load.
+    expect(store.rows.filter((o) => o.status === "pending")).toHaveLength(2);
+  });
+
+  it("logs and skips an order Midtrans can't answer for, without throwing", async () => {
+    const store = new MemoryStore();
+    const a = await aged(store, 80);
+    const b = await aged(store, 75);
+    replies.push(new TypeError("fetch failed"), notFound);
+    const r = await sweepStaleOrders({ config, store, now: NOW }, [a, b]);
+    expect(r.changed).toBe(1);
+    expect(store.rows.find((o) => o.id === a.id)!.status).toBe("pending");
+    expect(store.rows.find((o) => o.id === b.id)!.status).toBe("expired");
+    expect(vi.mocked(console.warn)).toHaveBeenCalledWith(
+      `[checkout] couldn't resolve stale order ${a.order_no}`,
+      expect.any(String),
+    );
+  });
+
+  it("never waits longer than its timeout", async () => {
+    const store = new MemoryStore();
+    const a = await aged(store, 80);
+    vi.useFakeTimers();
+    try {
+      // Midtrans never answers (until the request's own timeout aborts it).
+      vi.mocked(fetch).mockImplementationOnce(
+        (_url, init) =>
+          new Promise((_, reject) =>
+            (init as RequestInit).signal!.addEventListener("abort", () =>
+              reject(
+                Object.assign(new Error("aborted"), { name: "TimeoutError" }),
+              ),
+            ),
+          ),
+      );
+      const done = vi.fn();
+      const p = sweepStaleOrders({ config, store, now: NOW, timeoutMs: 2500 }, [
+        a,
+      ]).then(done);
+      await vi.advanceTimersByTimeAsync(2499);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await p;
+      expect(done).toHaveBeenCalledWith(
+        expect.objectContaining({ timedOut: true, changed: 0 }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(store.rows[0].status).toBe("pending");
+  });
+
+  it("does nothing (and asks nobody) without stale orders", async () => {
+    const store = new MemoryStore();
+    const fresh = await aged(store, 5);
+    const before = calls.length;
+    expect(
+      await sweepStaleOrders({ config, store, now: NOW }, [fresh]),
+    ).toEqual({ checked: 0, changed: 0, updated: [], timedOut: false });
+    expect(calls.length).toBe(before);
   });
 });

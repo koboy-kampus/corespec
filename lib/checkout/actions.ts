@@ -1,5 +1,6 @@
 "use server";
 
+import { refresh } from "next/cache";
 import { getSession } from "@/lib/auth/dal";
 import { loadCatalogue } from "@/lib/catalogue/load";
 import { checkoutConfig } from "./config";
@@ -68,6 +69,22 @@ export async function refreshOrder(
   return result.ok
     ? { ok: true, status: result.order.status, changed: result.changed }
     : result;
+}
+
+/**
+ * Cancels the visitor's own pending order (Phase 21): Midtrans first, then
+ * the order. Admins can't cancel anyone else's (the service checks the owner).
+ */
+export async function cancelOrder(
+  orderId: string,
+): Promise<{ ok: true } | service.Failure> {
+  const ctx = await context();
+  if (!ctx.ok) return ctx;
+  const result = await service.cancelOrder(ctx, orderId);
+  // "failed" means the order has another status by now: show it.
+  if (result.ok || result.code === "failed") refresh();
+  if (!result.ok) return result;
+  return { ok: true };
 }
 
 /** The stored Snap token of the visitor's own pending order. */

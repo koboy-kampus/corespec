@@ -90,9 +90,14 @@ export const BOT_RULES: readonly BotRule[] = [
       "midtrans",
       "simulasi",
       "simulation",
+      "pesanan",
+      "batal",
+      "cancel",
+      "expired",
+      "kedaluwarsa",
     ],
     reply:
-      "To check out, open your build in the builder (/builder) and press Checkout. Check the order, then pay with Midtrans. Once it's paid, an admin verifies the order and you can download the receipt from My orders (/orders).",
+      "Open your build in the builder (/builder), press Checkout and pay with Midtrans; an admin verifies paid orders. In My orders (/orders) an order is Pending until Paid. Failed (declined), Expired (not paid within the hour) or Cancelled (by you) means a new checkout from the builder.",
   },
   {
     id: "share",

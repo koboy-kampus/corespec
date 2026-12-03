@@ -1,8 +1,10 @@
-import { BadgeCheck, Clock } from "lucide-react";
+import Link from "next/link";
+import { BadgeCheck, Clock, XCircle } from "lucide-react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { CATEGORY_LABEL, isPcCategory } from "@/lib/categories";
 import { paymentTypeLabel, STATUS_LABEL } from "@/lib/checkout/labels";
+import { isClosed, orderOutcome, type Audience } from "@/lib/checkout/outcome";
 import { verificationLine } from "@/lib/checkout/verification";
 import { formatIDR } from "@/lib/format";
 import type { Category } from "@/types/parts";
@@ -15,16 +17,76 @@ import type { OrderItem, OrderRow, OrderStatus } from "@/types/supabase";
 
 export { paymentTypeLabel, STATUS_LABEL };
 
+/**
+ * Pending amber, Paid green, and Failed, Expired and Cancelled one shared red
+ * (Phase 21). The red badge always has an icon too: red is also the brand
+ * colour, so the colour alone mustn't carry the meaning.
+ */
 const STATUS_VARIANT = {
   pending: "warn",
   paid: "ok",
   failed: "error",
-  expired: "neutral",
-  cancelled: "neutral",
+  expired: "error",
+  cancelled: "error",
 } as const;
 
 export function StatusBadge({ status }: { status: OrderStatus }) {
-  return <Badge variant={STATUS_VARIANT[status]}>{STATUS_LABEL[status]}</Badge>;
+  return (
+    <Badge
+      variant={STATUS_VARIANT[status]}
+      icon={isClosed(status) ? <XCircle aria-hidden /> : undefined}
+    >
+      {STATUS_LABEL[status]}
+    </Badge>
+  );
+}
+
+/** The admin list's short reason under a red badge ("No method chosen"). */
+export function OutcomeShort({
+  order,
+}: {
+  order: Pick<OrderRow, "status" | "midtrans_transaction_id">;
+}) {
+  const o = orderOutcome(order, "admin");
+  return o ? (
+    <span className="text-[12px] leading-4 text-fg-3">{o.short}</span>
+  ) : null;
+}
+
+/**
+ * What happened to a failed, expired or cancelled order, in one line. The
+ * buyer also gets the way forward: a new checkout from the builder.
+ */
+export function OutcomeNote({
+  order,
+  audience,
+}: {
+  order: Pick<OrderRow, "status" | "midtrans_transaction_id">;
+  audience: Audience;
+}) {
+  const o = orderOutcome(order, audience);
+  if (!o) return null;
+  return (
+    <p className="flex items-start gap-2 rounded-card border border-accent/30 bg-accent-soft px-4 py-3 text-[14px] leading-5 text-fg">
+      <XCircle className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
+      <span>
+        {o.line}
+        {audience === "buyer" ? (
+          <>
+            {" "}
+            You can start a new checkout from the{" "}
+            <Link
+              href="/builder"
+              className="underline underline-offset-2 hover:text-accent"
+            >
+              builder
+            </Link>
+            .
+          </>
+        ) : null}
+      </span>
+    </p>
+  );
 }
 
 /**
