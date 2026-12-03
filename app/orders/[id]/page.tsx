@@ -7,6 +7,7 @@ import { OrderActions } from "@/components/checkout/order-actions";
 import { ReceiptButton } from "@/components/receipt/receipt-button";
 import {
   OrderItemsTable,
+  OutcomeNote,
   paymentTypeLabel,
   StatusWithVerification,
 } from "@/components/checkout/order-parts";
@@ -14,6 +15,7 @@ import { requireSession } from "@/lib/auth/dal";
 import { loadCatalogue } from "@/lib/catalogue/load";
 import { isCheckoutConfigured } from "@/lib/checkout/config";
 import { readMyOrder } from "@/lib/checkout/read";
+import { sweepOne } from "@/lib/checkout/sweep";
 import { formatWIB } from "@/lib/checkout/when";
 import { receiptProps } from "@/lib/receipt/props";
 
@@ -50,9 +52,11 @@ export default function Page({ params }: PageProps<"/orders/[id]">) {
 async function Order({ params }: Pick<PageProps<"/orders/[id]">, "params">) {
   const { id } = await params;
   const { supabase, viewer } = await requireSession(`/orders/${id}`);
-  const order = await readMyOrder(supabase, viewer.id, id);
+  const found = await readMyOrder(supabase, viewer.id, id);
   // Missing, someone else's, or not an id at all: the same 404.
-  if (!order) notFound();
+  if (!found) notFound();
+  // Past its payment window and still pending: ask Midtrans now (Phase 21).
+  const order = await sweepOne(supabase, found);
   await loadCatalogue();
   const receipt = receiptProps(order, viewer.displayName);
 
@@ -97,10 +101,16 @@ async function Order({ params }: Pick<PageProps<"/orders/[id]">, "params">) {
         ))}
       </dl>
 
+      <OutcomeNote order={order} audience="buyer" />
+
       <ReceiptButton {...receipt} />
 
       {order.status === "pending" ? (
-        <OrderActions orderId={order.id} canPay={!!order.snap_token} />
+        <OrderActions
+          orderId={order.id}
+          orderNo={order.order_no}
+          canPay={!!order.snap_token}
+        />
       ) : null}
 
       <OrderItemsTable

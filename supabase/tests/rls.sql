@@ -1457,6 +1457,71 @@ end;
 $$;
 
 -- ===========================================================================
+-- Order status rules (20261201000100_order_status_rules.sql): a buyer's cancel
+-- sticks; failed, expired and cancelled can still become paid; paid is final.
+-- ===========================================================================
+
+set local role anon;
+select set_config('request.jwt.claims', '{"role": "anon"}', true);
+
+do $$
+declare
+  o public.orders;
+  s text;
+  k int := 0;
+begin
+  -- cancelled refuses everything but paid, and keeps its payment details.
+  foreach s in array array['expired', 'failed', 'pending'] loop
+    k := k + 1;
+    o := public.create_order('rls-order-secret', '00000000-0000-4000-8000-00000000000b',
+      'RLS-S-C' || k, 'Bob PC', '{}', current_setting('rls.items')::jsonb, 3000000, 0, 3000000);
+    perform public.set_order_payment('rls-order-secret', o.order_no, 'cancelled', 'qris', 'T-C', null);
+    select * into o from public.set_order_payment('rls-order-secret', o.order_no, s, 'gopay', 'T-X', null);
+    assert o.status = 'cancelled' and o.payment_type = 'qris' and o.midtrans_transaction_id = 'T-C',
+      format('FAIL: %s replaces cancelled', s);
+  end loop;
+
+  select * into o from public.set_order_payment('rls-order-secret', 'RLS-S-C1', 'cancelled', null, null, null);
+  assert o.status = 'cancelled' and o.paid_at is null, 'FAIL: a repeated cancel changes nothing';
+
+  select * into o from public.set_order_payment('rls-order-secret', 'RLS-S-C1', 'paid', 'credit_card', 'T-P', null);
+  assert o.status = 'paid' and o.paid_at is not null
+    and o.payment_type = 'credit_card' and o.midtrans_transaction_id = 'T-P',
+    'FAIL: cancelled → paid when Midtrans says the payment went through';
+  select * into o from public.set_order_payment('rls-order-secret', 'RLS-S-C1', 'cancelled', null, null, null);
+  assert o.status = 'paid', 'FAIL: a cancel replaces paid';
+
+  -- A denied card retried with a good one: failed → paid.
+  o := public.create_order('rls-order-secret', '00000000-0000-4000-8000-00000000000b',
+    'RLS-S-F', 'Bob PC', '{}', current_setting('rls.items')::jsonb, 3000000, 0, 3000000);
+  perform public.set_order_payment('rls-order-secret', 'RLS-S-F', 'failed', 'credit_card', 'T-F1', null);
+  select * into o from public.set_order_payment('rls-order-secret', 'RLS-S-F', 'paid', 'credit_card', 'T-F2', null);
+  assert o.status = 'paid' and o.paid_at is not null and o.midtrans_transaction_id = 'T-F2',
+    'FAIL: failed → paid (a retry with another card)';
+
+  -- failed and expired still move between themselves and to cancelled.
+  o := public.create_order('rls-order-secret', '00000000-0000-4000-8000-00000000000b',
+    'RLS-S-E', 'Bob PC', '{}', current_setting('rls.items')::jsonb, 3000000, 0, 3000000);
+  select * into o from public.set_order_payment('rls-order-secret', 'RLS-S-E', 'failed', null, null, null);
+  select * into o from public.set_order_payment('rls-order-secret', 'RLS-S-E', 'expired', null, null, null);
+  assert o.status = 'expired', 'FAIL: failed → expired';
+  select * into o from public.set_order_payment('rls-order-secret', 'RLS-S-E', 'cancelled', null, null, null);
+  assert o.status = 'cancelled', 'FAIL: expired → cancelled';
+  select * into o from public.set_order_payment('rls-order-secret', 'RLS-S-E', 'expired', null, null, null);
+  assert o.status = 'cancelled', 'FAIL: expired replaces cancelled';
+
+  -- An order the sweep marked expired can still turn out paid.
+  o := public.create_order('rls-order-secret', '00000000-0000-4000-8000-00000000000b',
+    'RLS-S-X', 'Bob PC', '{}', current_setting('rls.items')::jsonb, 3000000, 0, 3000000);
+  perform public.set_order_payment('rls-order-secret', 'RLS-S-X', 'expired', null, null, null);
+  select * into o from public.set_order_payment('rls-order-secret', 'RLS-S-X', 'paid', 'qris', 'T-XP', null);
+  assert o.status = 'paid' and o.paid_at is not null, 'FAIL: expired → paid';
+end;
+$$;
+
+reset role;
+
+-- ===========================================================================
 -- Live chat (20261118000100_chat.sql). The order secret above is still set:
 -- post_bot_reply uses the same one.
 -- ===========================================================================

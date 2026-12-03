@@ -6,18 +6,22 @@ import { CreditCard, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { refreshOrder, resumePayment } from "@/lib/checkout/actions";
+import { CancelOrderButton } from "./cancel-order";
 import { useSnap } from "./use-snap";
 
 /**
  * A pending order's controls (Phase 17a). On load it asks Midtrans once
  * (refreshOrder: the main path, which works where the webhook can't reach),
- * then offers "Check payment status" and "Continue payment".
+ * then offers "Check payment status", "Continue payment" and (Phase 21)
+ * "Cancel order".
  */
 export function OrderActions({
   orderId,
+  orderNo,
   canPay,
 }: {
   orderId: string;
+  orderNo: string;
   canPay: boolean;
 }) {
   const router = useRouter();
@@ -93,6 +97,11 @@ export function OrderActions({
         >
           {checking ? "Checking…" : "Check payment status"}
         </Button>
+        <CancelOrderButton
+          orderId={orderId}
+          orderNo={orderNo}
+          disabled={checking || paying}
+        />
       </div>
       <p aria-live="polite" className="min-h-5 text-[14px] leading-5 text-fg-2">
         {message}

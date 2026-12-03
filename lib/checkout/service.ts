@@ -1,10 +1,13 @@
 import "server-only";
 import type { OrderRow, OrderStatus } from "@/types/supabase";
 import type { CheckoutConfig } from "./config";
+import { STATUS_LABEL } from "./labels";
 import {
+  cancelTransaction,
   createSnapToken,
   fetchStatus,
   MidtransError,
+  PAYMENT_EXPIRY_MINUTES,
   type MidtransTransaction,
 } from "./midtrans";
 import {
@@ -259,6 +262,200 @@ export async function resumePayment(
   if (order.status !== "pending" || !order.snap_token)
     return fail("failed", "This order can't be paid any more.");
   return { ok: true, token: order.snap_token };
+}
+
+// ---------------------------------------------------------------------------
+// Cancel a pending order (Phase 21: the buyer only)
+// ---------------------------------------------------------------------------
+
+export type CancelResult = { ok: true; order: OrderRow } | Failure;
+
+/**
+ * The buyer cancels their own pending order. Midtrans is asked to cancel the
+ * transaction first, then the order is marked cancelled; with no transaction
+ * at Midtrans yet (Snap closed before a method was chosen) there is nothing to
+ * cancel there. Admins can't cancel: only the owner passes the check below,
+ * whatever RLS lets an admin read.
+ *
+ * If Midtrans refuses (412: already paid, expired or cancelled there), the
+ * order gets Midtrans's own status instead, and the buyer is told why it
+ * wasn't cancelled.
+ */
+export async function cancelOrder(
+  deps: { config: CheckoutConfig; store: OrderStore; buyer: Buyer },
+  orderId: unknown,
+): Promise<CancelResult> {
+  const { config, store, buyer } = deps;
+  if (!isOrderId(orderId)) return fail("not-found", "Order not found.");
+  const order = await store.read(orderId);
+  if (!order || order.owner !== buyer.id)
+    return fail("not-found", "Order not found.");
+  if (order.status !== "pending")
+    return fail(
+      "failed",
+      `This order is already ${STATUS_LABEL[order.status].toLowerCase()}.`,
+    );
+
+  let outcome: Awaited<ReturnType<typeof cancelTransaction>>;
+  try {
+    outcome = await cancelTransaction(order.order_no, config.serverKey);
+  } catch (e) {
+    console.error(
+      `[checkout] cancel failed for ${order.order_no}`,
+      errorText(e),
+    );
+    return fail("midtrans", MIDTRANS_DOWN);
+  }
+
+  if (outcome === "refused") {
+    const now = await refreshOrder(deps, orderId);
+    if (!now.ok) return now;
+    return fail(
+      "failed",
+      now.order.status === "paid"
+        ? "Midtrans has already received this payment, so it can't be cancelled."
+        : now.order.status === "pending"
+          ? "Midtrans wouldn't cancel this payment. Try again in a moment."
+          : `Midtrans says this order is ${STATUS_LABEL[now.order.status].toLowerCase()}, so it wasn't cancelled.`,
+    );
+  }
+
+  const next = await store.setPayment(order.order_no, { status: "cancelled" });
+  if (!next) return fail("not-found", "Order not found.");
+  // A notification can land in between: paid stays paid.
+  if (next.status !== "cancelled")
+    return fail(
+      "failed",
+      `This order is already ${STATUS_LABEL[next.status].toLowerCase()}.`,
+    );
+  return { ok: true, order: next };
+}
+
+// ---------------------------------------------------------------------------
+// Stale pending orders (Phase 21): resolved when the order pages load
+// ---------------------------------------------------------------------------
+
+/**
+ * A pending order this long after it was created has outlived Snap's payment
+ * window (PAYMENT_EXPIRY_MINUTES) plus a grace period, so Midtrans has either
+ * expired its transaction or never had one.
+ */
+export const STALE_AFTER_MINUTES = PAYMENT_EXPIRY_MINUTES + 10;
+/** At most this many stale orders are resolved per page load. */
+export const SWEEP_LIMIT = 5;
+/** And a page never waits longer than this for them. */
+export const SWEEP_TIMEOUT_MS = 2500;
+
+const STALE_AFTER_MS = STALE_AFTER_MINUTES * 60_000;
+
+/** Created before this moment (ISO) and still pending = stale. */
+export function staleCutoff(now: Date): string {
+  return new Date(now.getTime() - STALE_AFTER_MS).toISOString();
+}
+
+export function isStale(
+  order: Pick<OrderRow, "status" | "created_at">,
+  now: Date,
+): boolean {
+  return (
+    order.status === "pending" &&
+    Date.parse(order.created_at) <= now.getTime() - STALE_AFTER_MS
+  );
+}
+
+/**
+ * One stale order: Midtrans's status if it has a transaction (usually
+ * "expire" → expired; a late settlement → paid), otherwise expired, because
+ * without a transaction Midtrans never sends "expire" and the Snap token has
+ * run out.
+ */
+async function resolveStale(
+  deps: { config: CheckoutConfig; store: OrderStore },
+  order: OrderRow,
+  timeoutMs: number,
+): Promise<OrderRow> {
+  const result = await fetchStatus(
+    order.order_no,
+    deps.config.serverKey,
+    timeoutMs,
+  );
+  if (!result.found)
+    return (
+      (await deps.store.setPayment(order.order_no, { status: "expired" })) ??
+      order
+    );
+  const applied = await applyTransaction(deps.store, order, result.transaction);
+  if (applied.mismatch)
+    console.warn(
+      `[checkout] Midtrans's ${applied.mismatch} doesn't match stale order ${order.order_no}; ignored`,
+    );
+  return applied.order;
+}
+
+export interface SweepResult {
+  /** Stale orders looked at (at most SWEEP_LIMIT). */
+  checked: number;
+  /** How many of them changed status. */
+  changed: number;
+  /** The orders that changed, as they now are. */
+  updated: OrderRow[];
+  /** True if the time ran out first (the rest are left for the next load). */
+  timedOut: boolean;
+}
+
+/**
+ * Resolves up to SWEEP_LIMIT stale pending orders from `orders` (oldest
+ * first, in parallel) and never takes longer than `timeoutMs`: work still
+ * running then is left to finish or not (the next load tries again). Errors
+ * are logged, never thrown, so a page always renders.
+ */
+export async function sweepStaleOrders(
+  deps: {
+    config: CheckoutConfig;
+    store: OrderStore;
+    now: Date;
+    timeoutMs?: number;
+  },
+  orders: readonly OrderRow[],
+): Promise<SweepResult> {
+  const timeoutMs = deps.timeoutMs ?? SWEEP_TIMEOUT_MS;
+  const stale = orders
+    .filter((o) => isStale(o, deps.now))
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+    .slice(0, SWEEP_LIMIT);
+  if (!stale.length)
+    return { checked: 0, changed: 0, updated: [], timedOut: false };
+
+  const updated: OrderRow[] = [];
+  const work = Promise.all(
+    stale.map((o) =>
+      resolveStale(deps, o, timeoutMs).then(
+        (next) => {
+          if (next.status !== o.status) updated.push(next);
+        },
+        (e) =>
+          console.warn(
+            `[checkout] couldn't resolve stale order ${o.order_no}`,
+            errorText(e),
+          ),
+      ),
+    ),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  });
+  const outcome = await Promise.race([
+    work.then(() => "done" as const),
+    deadline,
+  ]);
+  clearTimeout(timer);
+  return {
+    checked: stale.length,
+    changed: updated.length,
+    updated: [...updated],
+    timedOut: outcome === "timeout",
+  };
 }
 
 // ---------------------------------------------------------------------------

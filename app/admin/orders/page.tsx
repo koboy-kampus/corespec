@@ -4,15 +4,21 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { VerifyOrderButton } from "@/components/admin/verify-order";
-import { STATUS_LABEL, StatusBadge } from "@/components/checkout/order-parts";
+import {
+  OutcomeShort,
+  STATUS_LABEL,
+  StatusBadge,
+} from "@/components/checkout/order-parts";
 import { SectionHeader } from "@/components/ui/section-header";
 import { requireAdmin } from "@/lib/auth/dal";
 import { isCheckoutConfigured } from "@/lib/checkout/config";
 import {
+  countByStatus,
   countNeedsVerification,
   readAllOrders,
   type AdminOrderFilter,
 } from "@/lib/checkout/read";
+import { sweepForPage } from "@/lib/checkout/sweep";
 import { needsVerification } from "@/lib/checkout/verification";
 import { formatWIB } from "@/lib/checkout/when";
 import { formatIDR } from "@/lib/format";
@@ -42,7 +48,13 @@ async function Orders({
   const { supabase, viewer } = await requireAdmin();
   const sp = await searchParams;
   const raw = Array.isArray(sp.status) ? sp.status[0] : sp.status;
-  const toVerify = await countNeedsVerification(supabase);
+  // Resolve orders that outlived their payment window first (Phase 21), so
+  // the counts and the list show where they ended up.
+  await sweepForPage(supabase);
+  const [toVerify, counts] = await Promise.all([
+    countNeedsVerification(supabase),
+    countByStatus(supabase),
+  ]);
   // No filter chosen: "Needs verification" when there's any, else every order.
   const filter: AdminOrderFilter | undefined =
     raw === NEEDS
@@ -81,7 +93,7 @@ async function Orders({
         as="h1"
         eyebrow="Admin"
         title="Orders"
-        subtitle="Every order, newest first. Statuses only change through Midtrans; an admin verifies each paid order, and the receipt shows who did."
+        subtitle="Every order, newest first. Statuses change through Midtrans, a buyer's cancel, or expiry after the payment window; an admin verifies each paid order, and the receipt shows who did."
         layout="split"
       />
       <nav aria-label="Filter by status" className="flex flex-wrap gap-2">
@@ -92,7 +104,11 @@ async function Orders({
         )}
         {chip("All", "/admin/orders?status=all", !filter)}
         {STATUSES.map((s) =>
-          chip(STATUS_LABEL[s], `/admin/orders?status=${s}`, filter === s),
+          chip(
+            counts ? `${STATUS_LABEL[s]} (${counts[s]})` : STATUS_LABEL[s],
+            `/admin/orders?status=${s}`,
+            filter === s,
+          ),
         )}
       </nav>
       {error ? (
@@ -169,7 +185,10 @@ async function Orders({
                     {formatIDR(o.total_idr)}
                   </td>
                   <td className="px-4 py-3">
-                    <StatusBadge status={o.status} />
+                    <span className="flex flex-col items-start gap-1">
+                      <StatusBadge status={o.status} />
+                      <OutcomeShort order={o} />
+                    </span>
                   </td>
                   <td className="max-w-44 px-4 py-3">
                     {needsVerification(o) ? (

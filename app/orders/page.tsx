@@ -8,6 +8,7 @@ import { SectionHeader } from "@/components/ui/section-header";
 import { requireSession } from "@/lib/auth/dal";
 import { isCheckoutConfigured } from "@/lib/checkout/config";
 import { readMyOrders } from "@/lib/checkout/read";
+import { sweepForPage } from "@/lib/checkout/sweep";
 import { formatWIB } from "@/lib/checkout/when";
 import { formatIDR } from "@/lib/format";
 
@@ -43,6 +44,8 @@ export default function Page() {
 
 async function Orders() {
   const { supabase, viewer } = await requireSession("/orders");
+  // Resolve this buyer's orders that outlived their payment window (Phase 21).
+  await sweepForPage(supabase, viewer.id);
   const { orders, error } = await readMyOrders(supabase, viewer.id);
   if (error)
     return (

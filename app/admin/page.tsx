@@ -12,6 +12,7 @@ import { requireAdmin } from "@/lib/auth/dal";
 import { getCatalogue } from "@/lib/catalogue/load";
 import { isCheckoutConfigured } from "@/lib/checkout/config";
 import { countNeedsVerification } from "@/lib/checkout/read";
+import { sweepForPage } from "@/lib/checkout/sweep";
 import { formatShortDate } from "@/lib/format";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { unreadCount } from "@/lib/chat/inbox";
@@ -88,6 +89,8 @@ function chatLink(unread: number | null) {
 async function Overview() {
   const { supabase } = await requireAdmin();
   const checkout = isCheckoutConfigured();
+  // Resolve orders that outlived their payment window (Phase 21).
+  if (checkout) await sweepForPage(supabase);
   const [{ data }, catalogue, audit, source, chat, toVerify] =
     await Promise.all([
       supabase.rpc("admin_stats"),

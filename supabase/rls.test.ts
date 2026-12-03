@@ -308,6 +308,26 @@ describe("supabase migrations and RLS", { timeout: 60_000 }, () => {
     await db.close();
   });
 
+  // Order status rules (Phase 21).
+  it("catch a late notification being able to undo a buyer's cancel", async () => {
+    const db = await freshDb();
+    // set_order_payment() with the Phase 17 rule: cancelled isn't sticky.
+    const fn = read("migrations/20261201000100_order_status_rules.sql").match(
+      /create or replace function public\.set_order_payment[\s\S]*?\n\$\$;/,
+    )?.[0];
+    expect(fn).toBeTruthy();
+    const broken = fn!.replace(
+      "\n        and (cur.status <> 'cancelled' or p_status = 'paid')",
+      "",
+    );
+    expect(broken).not.toBe(fn);
+    await db.exec(broken);
+    await expect(db.exec(read("tests/rls.sql"))).rejects.toThrow(
+      /expired replaces cancelled/,
+    );
+    await db.close();
+  });
+
   // Chat (Phase 18a).
   it("catch a policy that shows other people's chat messages", async () => {
     const db = await freshDb();

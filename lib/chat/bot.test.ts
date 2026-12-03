@@ -206,6 +206,22 @@ describe("the replies", () => {
     expect(matchBotRule("struk")?.reply).toMatch(/admin verifies/);
   });
 
+  it("explain the order statuses, and answer questions about them (Phase 21)", () => {
+    const reply = matchBotRule("checkout")?.reply ?? "";
+    for (const status of ["Pending", "Paid", "Failed", "Expired", "Cancelled"])
+      expect(reply).toContain(status);
+    expect(reply).toMatch(/new checkout from the builder/);
+    for (const q of [
+      "cara batal pesanan",
+      "how do I cancel?",
+      "pesanan saya expired",
+      "kenapa kedaluwarsa",
+    ])
+      expect(rule(q)).toBe("checkout");
+    // A failed login is still an account question.
+    expect(rule("login gagal")).toBe("account");
+  });
+
   it("never ask for a password", () => {
     expect(matchBotRule("password")?.reply).toMatch(
       /never asks for your password/,

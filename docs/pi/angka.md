@@ -1,6 +1,6 @@
 # CoreSpec dalam angka
 
-Keadaan per **25 November 2026**, cabang `feat/phase-20-verify-receipt` (Fase 20).
+Keadaan per **3 Desember 2026**, cabang `feat/phase-21-order-statuses` (Fase 21).
 Angka katalog dan aturan diambil dari `data/` dan `lib/compat/`; angka
 pengujian dari pengukuran pada tanggal yang sama. Angka Lighthouse masih dari
 Fase 16 (12 November 2026); halaman yang diukur tidak berubah di Fase 17
@@ -18,6 +18,7 @@ lebar, tetap tajam pada lebar halaman Word 16 cm):
 | `aktivitas-pembayaran.png`         | Diagram aktivitas: pembayaran via Midtrans Sandbox sampai verifikasi admin (Fase 17, 20) |
 | `aktivitas-verifikasi-admin.png`   | Diagram aktivitas: admin memverifikasi pesanan paid (Fase 20)                            |
 | `aktivitas-live-chat.png`          | Diagram aktivitas: live chat dengan bot dan admin (Fase 18)                              |
+| `status-pesanan.png`               | Diagram state: status pesanan, perpindahan yang diizinkan dan pemicunya (Fase 21)        |
 
 Contoh struk PDF (Fase 20, dibuat dengan `npm run receipt:samples`), masing-masing
 dengan PNG halaman pertamanya (± 1.456 px lebar):
@@ -159,7 +160,7 @@ Lainnya di Fase 19:
   (1.600 px). "Sebelum" dibuat dari commit `f644275`, commit terakhir sebelum
   Fase 19a.
 
-## Basis data (Fase 16–20)
+## Basis data (Fase 16–21)
 
 - **11 tabel**: `auth.users` (dikelola Supabase Auth), `profiles`, `builds`,
   `items`, `listings`, `site_settings`, `audit_log`, sejak Fase 17 `orders`
@@ -167,17 +168,19 @@ Lainnya di Fase 19:
   `chat_messages`. Lihat `erd.png`. Fase 19 menambah satu kolom, `items.finish`;
   Fase 20 menambah tiga kolom di `orders` (`verified_at`, `verified_by` →
   `profiles`, `verified_by_name`).
-- **11 berkas migrasi** SQL dan `seed.sql` (katalog dari JSON, aman dijalankan
+- **12 berkas migrasi** SQL dan `seed.sql` (katalog dari JSON, aman dijalankan
   ulang).
 - **Row Level Security** aktif di semua tabel. `supabase/tests/rls.sql` berisi
-  **230 pemeriksaan** (tamu, pengguna, admin): misalnya pengguna tidak bisa
+  **239 pemeriksaan** (tamu, pengguna, admin): misalnya pengguna tidak bisa
   menjadikan dirinya admin, tidak bisa membaca build atau pesanan orang lain,
   bukan admin tidak bisa mengubah item atau listing, dan tidak ada yang bisa
   menulis pesanan tanpa rahasia server, dan pengguna tidak bisa membaca chat
   orang lain atau menulis sebagai admin atau bot, dan finish yang salah bentuk
   atau finish pada komponen PC ditolak (10 pemeriksaan baru di Fase 19, jadi
   191 + 10), dan hanya admin yang bisa memverifikasi pesanan, hanya yang paid
-  dan hanya sekali (29 pemeriksaan baru di Fase 20, jadi 201 + 29). Cara hitung: setiap `assert` dan
+  dan hanya sekali (29 pemeriksaan baru di Fase 20, jadi 201 + 29), dan
+  pembatalan oleh pembeli tidak bisa ditimpa notifikasi yang terlambat
+  (9 pemeriksaan baru di Fase 21, jadi 230 + 9). Cara hitung: setiap `assert` dan
   setiap `raise exception 'FAIL: …'` dihitung satu. Dengan cara yang sama,
   versi Fase 16c berisi 97; angka 84 yang tertulis sebelumnya memakai cara
   hitung lain yang tidak tercatat. Pemeriksaan ini hanya menghitung akun
@@ -197,7 +200,10 @@ Lainnya di Fase 19:
   dilakukan langsung lewat SQL editor pada 23 November 2026. Migrasi
   verifikasi admin (Fase 20, `20261125000100_order_verification.sql`)
   dijalankan 25 November 2026, dan `rls.sql` dengan **230 pemeriksaan** lolos
-  di proyek asli.
+  di proyek asli. Migrasi aturan status (Fase 21,
+  `20261201000100_order_status_rules.sql`) sudah berjalan di proyek asli, dan
+  `rls.sql` dengan **239 pemeriksaan** lolos di sana (dikonfirmasi 3 Desember
+  2026).
 - **19 fungsi `security definer`**, semuanya dengan `search_path` kosong
   (6 di antaranya untuk chat, 1 untuk verifikasi pesanan). Tujuh belas tidak
   bisa dipanggil tamu. Dua (`create_order`,
@@ -214,7 +220,9 @@ Lainnya di Fase 19:
   lagi memakai kata "simulasi"; yang tersisa satu baris abu-abu di bawah tombol
   bayar dan satu baris di kaki struk (lihat Fase 20).
 - **5 status pesanan**: `pending`, `paid`, `failed`, `expired`, `cancelled`.
-  `paid` bersifat final; `pending` tidak pernah menggantikan status lain.
+  `paid` bersifat final; `pending` tidak pernah menggantikan status lain; sejak
+  Fase 21 `cancelled` hanya bisa menjadi `paid`. Lihat `status-pesanan.png`
+  dan bagian Fase 21.
 - **Harga dihitung ulang di server** dari katalog; browser hanya mengirim
   komponen yang dipilih. Build dengan error kompatibilitas tidak bisa
   di-checkout (warning tidak menghalangi).
@@ -255,6 +263,44 @@ Lainnya di Fase 19:
 - **Ukuran struk PDF:** sebelum Fase 20 **324–365 KB**, sesudah **105–107 KB**
   (empat contoh di atas).
 
+## Status pesanan selain Paid (Fase 21)
+
+- **Data di proyek asli sebelum Fase 21:** 17 paid, 5 pending (yang tertua
+  17 November), 0 failed/expired/cancelled. Tiga dari lima pending tidak punya
+  transaksi Midtrans (pop-up Snap ditutup sebelum metode dipilih), jadi
+  Midtrans tidak pernah mengirim "expire"; dua lainnya melewatkan notifikasi
+  expire selama webhook menjawab 403 (sebelum perbaikan kunci tanda tangan,
+  29 November). Pesanan BCA VA `CS-20261201-89AMX7` yang tidak dibayar menjadi
+  expired sendiri lewat webhook (1 Desember), jadi jalur notifikasi expire
+  sudah bekerja.
+- **Sweep saat halaman dibuka** (Vercel Hobby cron terlalu jarang): pesanan
+  pending yang lewat **70 menit** (60 menit waktu bayar Snap + 10 menit)
+  ditanyakan ke Midtrans saat `/orders`, `/orders/[id]`, `/admin/orders`,
+  `/admin/orders/[id]` atau `/admin` dibuka. Ada transaksi: statusnya dipakai
+  (biasanya expired; pembayaran telat menjadi paid). Tidak ada transaksi (404):
+  expired. Paling banyak **5 pesanan** per pembukaan halaman (yang tertua
+  dulu), dan halaman menunggu paling lama **2,5 detik**; sisanya pada
+  pembukaan berikutnya. Tidak pernah berjalan saat prerender.
+- **Cancel order** oleh pembeli di halaman pesanannya sendiri (dengan
+  konfirmasi): Midtrans dulu (`POST /v2/{order_id}/cancel`), lalu pesanan
+  menjadi cancelled; tanpa transaksi di Midtrans (404) langsung cancelled; bila
+  Midtrans menolak (412, misalnya sudah dibayar), status dari Midtrans yang
+  dipakai dan pembeli diberi tahu. **Admin tidak bisa membatalkan**: itu
+  keputusan pembeli atas pembayarannya sendiri, tugas admin adalah
+  memverifikasi, dan sweep sudah membereskan pesanan yang ditinggalkan.
+- **Warna:** Failed, Expired dan Cancelled merah (satu gaya, dengan ikon),
+  Pending kuning, Paid hijau, di `/orders`, `/orders/[id]`, `/admin/orders`
+  dan `/admin/orders/[id]`.
+- **Alasan:** satu baris di halaman pesanan ("The payment was declined.",
+  "The payment window closed before a payment method was chosen.", "Midtrans
+  expired the payment before it was completed.", "You cancelled this order." /
+  untuk admin "Cancelled by the buyer."), dan untuk pembeli ajakan checkout
+  baru dari builder. Daftar admin menampilkan bentuk pendeknya: Declined, No
+  method chosen, Expired by Midtrans, Cancelled by buyer. Filter status admin
+  memakai jumlah, misalnya "Expired (3)".
+- **Diagram:** `status-pesanan.png` (diagram state: semua perpindahan status
+  dan pemicunya).
+
 ## Live chat (Fase 18)
 
 - **Pengguna yang login** bisa chat dengan admin; tamu tidak melihat tombol
@@ -291,17 +337,17 @@ cocok dengan awal kata ("harga" → "harganya"); yang lebih pendek harus utuh.
 Aturan dicek berurutan; yang pertama cocok menjawab. Setiap balasan paling
 panjang 300 karakter, tanpa tautan ke luar CoreSpec dan tanpa kontak.
 
-|  No | Aturan          | Kata kunci                                                                                                  | Saat admin aktif¹ |
-| --: | --------------- | ----------------------------------------------------------------------------------------------------------- | ----------------- |
-|   1 | `human`         | admin, human, manusia, cs, operator                                                                         | diam              |
-|   2 | `prices`        | price, prices, harga, mahal, murah, real, asli                                                              | menjawab          |
-|   3 | `compatibility` | compatible, compatibility, incompatible, kompatibel, kompatibilitas, error, cocok, socket, soket, psu, watt | menjawab          |
-|   4 | `receipt`       | struk, receipt, pdf, nota, invoice                                                                          | menjawab          |
-|   5 | `checkout`      | checkout, bayar, pay, payment, pembayaran, midtrans, simulasi, simulation                                   | menjawab          |
-|   6 | `share`         | share, sharing, bagikan, link, kirim                                                                        | menjawab          |
-|   7 | `account`       | login, akun, account, password, daftar, register                                                            | menjawab          |
-|   8 | `greeting`      | halo, hallo, hai, hi, hello, hey, pagi, siang, sore, malam, p                                               | diam              |
-|   — | fallback        | (tidak ada yang cocok): "Thanks! An admin will reply soon (Admin akan membalas segera)."                    | diam²             |
+|  No | Aturan          | Kata kunci                                                                                                              | Saat admin aktif¹ |
+| --: | --------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------- |
+|   1 | `human`         | admin, human, manusia, cs, operator                                                                                     | diam              |
+|   2 | `prices`        | price, prices, harga, mahal, murah, real, asli                                                                          | menjawab          |
+|   3 | `compatibility` | compatible, compatibility, incompatible, kompatibel, kompatibilitas, error, cocok, socket, soket, psu, watt             | menjawab          |
+|   4 | `receipt`       | struk, receipt, pdf, nota, invoice                                                                                      | menjawab          |
+|   5 | `checkout`      | checkout, bayar, pay, payment, pembayaran, midtrans, simulasi, simulation, pesanan, batal, cancel, expired, kedaluwarsa | menjawab          |
+|   6 | `share`         | share, sharing, bagikan, link, kirim                                                                                    | menjawab          |
+|   7 | `account`       | login, akun, account, password, daftar, register                                                                        | menjawab          |
+|   8 | `greeting`      | halo, hallo, hai, hi, hello, hey, pagi, siang, sore, malam, p                                                           | diam              |
+|   — | fallback        | (tidak ada yang cocok): "Thanks! An admin will reply soon (Admin akan membalas segera)."                                | diam²             |
 
 ¹ Admin aktif: admin menulis di percakapan itu dalam 10 menit terakhir. Bila
 aturan yang diam cocok lebih dulu, aturan pertanyaan berikutnya yang cocok
@@ -318,18 +364,19 @@ admin"; masing-masing mengenai satu aturan.
 
 | Jenis                                        | Jumlah                                        | Hasil         |
 | -------------------------------------------- | --------------------------------------------- | ------------- |
-| Unit (Vitest)                                | 581 tes dalam 39 berkas                       | lolos         |
+| Unit (Vitest)                                | 626 tes dalam 43 berkas                       | lolos         |
 | End-to-end (Playwright), akun nonaktif       | 119 tes (10 dilewati: khusus mode akun aktif) | lolos         |
 | End-to-end, akun dan checkout aktif (tiruan) | 122 tes (7 dilewati)                          | lolos         |
 | Aksesibilitas (axe, di dalam e2e)            | semua halaman dan dialog utama                | 0 pelanggaran |
 
 Pengujian unit juga menjalankan semua migrasi, `rls.sql` dan `seed.sql` di
-Postgres lokal (PGlite), termasuk 20 uji "mutasi" yang sengaja melonggarkan
+Postgres lokal (PGlite), termasuk 21 uji "mutasi" yang sengaja melonggarkan
 satu aturan keamanan dan memastikan `rls.sql` mendeteksinya (2 di antaranya
 untuk pesanan: pesanan orang lain terbaca, dan rahasia yang salah diterima;
 2 untuk chat: pesan orang lain terbaca, dan balasan bot tanpa rahasia
 diterima; 2 untuk finish: aturan warna dihapus, dan komponen PC boleh punya
-finish; 1 untuk verifikasi: bukan admin bisa memverifikasi).
+finish; 1 untuk verifikasi: bukan admin bisa memverifikasi; 1 untuk status:
+notifikasi terlambat bisa menimpa pembatalan pembeli).
 Pembayaran sungguhan tidak bisa dijalankan otomatis; daftar cek manualnya ada
 di `docs/accounts.md`.
 

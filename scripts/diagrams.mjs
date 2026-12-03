@@ -4,7 +4,8 @@
 //   docs/pi/        Indonesian, for the PI write-up (PNG, sized for a Word
 //                   page): erd, use-case, aktivitas-cek-kompatibilitas,
 //                   aktivitas-admin-ubah-listing, aktivitas-pembayaran,
-//                   aktivitas-verifikasi-admin, aktivitas-live-chat
+//                   aktivitas-verifikasi-admin, aktivitas-live-chat,
+//                   status-pesanan (state diagram)
 //
 // Everything is drawn here as plain SVG (UML notation: crow's feet in the ERD,
 // actors and «include»/«extend» in the use case diagram, swimlanes in the
@@ -1114,8 +1115,9 @@ const ACT_CHECKOUT = {
     "³ Yang dikirim ke Midtrans: nomor pesanan, nama dan harga item, total, nama tampilan. Email tidak dikirim.",
     "⁴ Dari tombol Check payment status atau saat halaman dibuka. Di produksi Midtrans juga mengirim notifikasi",
     "   (webhook) yang tanda tangan SHA-512-nya diperiksa lebih dulu, lalu statusnya dikonfirmasi dengan cara yang sama.",
-    "⁵ Aturan status: paid bersifat final; pending tidak pernah menggantikan status lain.",
-    "⁶ failed, expired atau cancelled: pesanan berhenti di sini; pengguna dapat checkout lagi.",
+    "⁵ Aturan status: paid bersifat final; pending tidak pernah menggantikan status lain; cancelled hanya bisa menjadi paid.",
+    "⁶ failed, expired atau cancelled (pembeli membatalkan, atau pesanan lewat 70 menit): pesanan berhenti di sini;",
+    "   pengguna dapat checkout lagi. Semua perpindahan status ada di diagram Status Pesanan.",
     "⁷ Hanya admin, hanya pesanan paid, hanya sekali. Rinciannya di diagram Aktivitas Verifikasi Admin.",
   ],
 };
@@ -1314,6 +1316,158 @@ const ACT_CHAT = {
 };
 
 // ---------------------------------------------------------------------------
+// State diagram: an order's statuses (Phase 21)
+// ---------------------------------------------------------------------------
+
+/**
+ * The five statuses and every allowed move, with what triggers it. Mirrors
+ * set_order_payment's rules (20261201000100_order_status_rules.sql) and the
+ * sweep and cancel in lib/checkout/service.ts.
+ */
+function statusSvg() {
+  const W = 1560;
+  const parts = [];
+  const arrow = (pts, dashed = false) =>
+    parts.push(
+      `<path d="${pathD(pts)}" fill="none" stroke="${LINE}" stroke-width="2"${dashed ? ' stroke-dasharray="8 6"' : ""} marker-end="url(#arrow)"/>`,
+    );
+  const label = (x, y, lines, anchor = "start") =>
+    parts.push(text(x, y, lines, { size: 15, anchor, style: "italic" }));
+  const state = (cx, cy, w, h, name, sub, final = false) => {
+    if (final)
+      parts.push(
+        `<rect x="${cx - w / 2 - 6}" y="${cy - h / 2 - 6}" width="${w + 12}" height="${h + 12}" rx="26" fill="none" stroke="${INK}" stroke-width="2"/>`,
+      );
+    parts.push(
+      `<rect x="${cx - w / 2}" y="${cy - h / 2}" width="${w}" height="${h}" rx="20" fill="${PALE}" stroke="${INK}" stroke-width="2"/>`,
+      `<line x1="${cx - w / 2}" y1="${cy - h / 2 + 40}" x2="${cx + w / 2}" y2="${cy - h / 2 + 40}" stroke="${INK}" stroke-width="1.5"/>`,
+      text(cx, cy - h / 2 + 20, name, { size: 19, weight: "bold" }),
+      text(cx, cy + 20, sub, { size: 15 }),
+    );
+    return {
+      l: cx - w / 2,
+      r: cx + w / 2,
+      t: cy - h / 2,
+      b: cy + h / 2,
+      cx,
+      cy,
+    };
+  };
+
+  // Columns: start, Pending, the three ended states, Paid, end.
+  const pending = state(330, 420, 250, 110, "Pending", "menunggu\npembayaran");
+  const paid = state(
+    1250,
+    130,
+    240,
+    110,
+    "Paid",
+    "final: tidak\nberubah lagi",
+    true,
+  );
+  const failed = state(960, 330, 240, 100, "Failed", "pembayaran\nditolak");
+  const expired = state(960, 500, 240, 100, "Expired", "waktu bayar\nhabis");
+  const cancelled = state(
+    960,
+    670,
+    240,
+    100,
+    "Cancelled",
+    "dibatalkan\npembeli",
+  );
+
+  // Start → Pending
+  parts.push(`<circle cx="60" cy="${pending.cy}" r="15" fill="${INK}"/>`);
+  arrow([
+    [75, pending.cy],
+    [pending.l, pending.cy],
+  ]);
+  label(92, pending.cy - 16, "checkout");
+
+  // Pending → Paid (up, then right)
+  arrow([
+    [pending.cx, pending.t],
+    [pending.cx, paid.cy],
+    [paid.l, paid.cy],
+  ]);
+  label(pending.cx + 14, paid.cy - 30, [
+    "Midtrans: settlement,",
+    "atau capture (kartu) diterima",
+  ]);
+
+  // Pending → Failed / Expired / Cancelled (a corridor at x = 560)
+  const vx = 560;
+  const fromY = (dy) => pending.cy + dy;
+  arrow([
+    [pending.r, fromY(-30)],
+    [vx, fromY(-30)],
+    [vx, failed.cy],
+    [failed.l, failed.cy],
+  ]);
+  arrow([
+    [pending.r, fromY(10)],
+    [vx + 40, fromY(10)],
+    [vx + 40, expired.cy],
+    [expired.l, expired.cy],
+  ]);
+  arrow([
+    [pending.r, fromY(45)],
+    [vx - 40, fromY(45)],
+    [vx - 40, cancelled.cy],
+    [cancelled.l, cancelled.cy],
+  ]);
+  label(vx + 12, failed.cy - 16, "Midtrans: deny / failure");
+  label(vx + 52, expired.cy - 34, [
+    "Midtrans: expire, atau",
+    "sweep setelah 70 menit",
+  ]);
+  label(vx - 28, cancelled.cy - 16, "pembeli: Cancel order");
+
+  // Failed / Expired / Cancelled → Paid: Midtrans says the money moved after all.
+  const rise = (s, x, dashed) =>
+    arrow(
+      [
+        [s.r, s.cy],
+        [x, s.cy],
+        [x, paid.b],
+      ],
+      dashed,
+    );
+  rise(failed, paid.cx - 70);
+  rise(expired, paid.cx);
+  rise(cancelled, paid.cx + 70);
+  label(paid.cx + 90, 470, [
+    "Midtrans: ternyata dibayar",
+    "(kartu lain setelah ditolak,",
+    "atau pembayaran yang telat)",
+  ]);
+
+  // Paid → end
+  const endX = 1480;
+  arrow([
+    [paid.r + 6, paid.cy],
+    [endX - 18, paid.cy],
+  ]);
+  parts.push(
+    `<circle cx="${endX}" cy="${paid.cy}" r="18" fill="#fff" stroke="${INK}" stroke-width="2.5"/>`,
+    `<circle cx="${endX}" cy="${paid.cy}" r="11" fill="${INK}"/>`,
+  );
+
+  const notes = [
+    "Status diubah oleh: Midtrans (status API saat halaman pesanan dibuka, atau notifikasi), sweep saat halaman pesanan",
+    "dan admin dibuka (pesanan pending lebih dari 70 menit: 60 menit waktu bayar + 10 menit; tanpa transaksi di Midtrans",
+    "menjadi expired), dan pembeli (Cancel order, juga membatalkan transaksinya di Midtrans). Admin tidak dapat membatalkan.",
+    "Aturan di basis data (set_order_payment): paid final; pending tidak menggantikan status lain; cancelled hanya bisa",
+    "menjadi paid; failed dan expired masih bisa saling berganti atau menjadi cancelled. Pembayaran via Midtrans Sandbox (mode uji).",
+  ];
+  const H = 790 + notes.length * 24;
+  notes.forEach((n, i) =>
+    parts.push(text(24, 790 + i * 24, n, { size: 15, anchor: "start" })),
+  );
+  return svgDoc(W, H, parts.join("\n"));
+}
+
+// ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
 
@@ -1330,6 +1484,7 @@ const jobs = [
   { svg: activitySvg(ACT_CHECKOUT), out: "docs/pi/aktivitas-pembayaran" },
   { svg: activitySvg(ACT_VERIFY), out: "docs/pi/aktivitas-verifikasi-admin" },
   { svg: activitySvg(ACT_CHAT), out: "docs/pi/aktivitas-live-chat" },
+  { svg: statusSvg(), out: "docs/pi/status-pesanan" },
 ];
 
 const browser = await chromium.launch();

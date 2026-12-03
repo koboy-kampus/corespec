@@ -6,6 +6,7 @@ import { ArrowLeft } from "lucide-react";
 import { VerifyOrderButton } from "@/components/admin/verify-order";
 import {
   OrderItemsTable,
+  OutcomeNote,
   paymentTypeLabel,
   StatusWithVerification,
 } from "@/components/checkout/order-parts";
@@ -14,6 +15,7 @@ import { requireAdmin } from "@/lib/auth/dal";
 import { loadCatalogue } from "@/lib/catalogue/load";
 import { isCheckoutConfigured } from "@/lib/checkout/config";
 import { readOrderForAdmin } from "@/lib/checkout/read";
+import { sweepOne } from "@/lib/checkout/sweep";
 import { needsVerification } from "@/lib/checkout/verification";
 import { formatWIB } from "@/lib/checkout/when";
 import { receiptProps } from "@/lib/receipt/props";
@@ -45,7 +47,9 @@ async function Order({
   const { supabase, viewer } = await requireAdmin();
   const found = await readOrderForAdmin(supabase, id);
   if (!found) notFound();
-  const { order, ownerName } = found;
+  const { ownerName } = found;
+  // Past its payment window and still pending: ask Midtrans now (Phase 21).
+  const order = await sweepOne(supabase, found.order);
   await loadCatalogue();
   const buyer = ownerName ?? "Deleted account";
   const receipt = receiptProps(order, buyer);
@@ -97,6 +101,8 @@ async function Order({
           </div>
         ))}
       </dl>
+
+      <OutcomeNote order={order} audience="admin" />
 
       <div className="flex flex-wrap items-start gap-3">
         {needsVerification(order) ? (

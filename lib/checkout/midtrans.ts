@@ -3,9 +3,10 @@ import type { OrderItem } from "@/types/supabase";
 import { toMidtransItems, type MidtransStatus } from "./order";
 
 /**
- * The two Midtrans Sandbox calls CoreSpec makes, with plain `fetch` (no Midtrans
- * package): ask Snap for a payment token, and ask the status API what happened
- * to an order. Sandbox hosts only; there is no production switch.
+ * The Midtrans Sandbox calls CoreSpec makes, with plain `fetch` (no Midtrans
+ * package): ask Snap for a payment token, ask the status API what happened to
+ * an order, and (Phase 21) cancel a pending one. Sandbox hosts only; there is
+ * no production switch.
  *
  * The server key is only ever put in the Authorization header. It is never
  * logged, and errors carry only Midtrans's status code and messages.
@@ -120,6 +121,43 @@ export interface MidtransTransaction extends MidtransStatus {
   gross_amount?: string;
   payment_type?: string;
   transaction_id?: string;
+}
+
+/**
+ * Asks Midtrans to cancel the order's transaction (POST /v2/{order_id}/cancel,
+ * Phase 21). Midtrans's docs: "Payment with `transaction_status:pending` can be
+ * voided with cancel method if the transaction has not expired or has not been
+ * completed." (docs.midtrans.com/reference/cancel-transaction)
+ *
+ * - "cancelled": Midtrans cancelled it (status_code 200, transaction_status
+ *   cancel).
+ * - "no-transaction": 404, no transaction yet (Snap closed before a payment
+ *   method was chosen), so there is nothing to cancel at Midtrans.
+ * - "refused": 412, "Merchant cannot modify the status of the transaction"
+ *   (already paid, expired or cancelled): ask the status API what it is now.
+ * Anything else throws a MidtransError.
+ */
+export async function cancelTransaction(
+  orderNo: string,
+  serverKey: string,
+  timeoutMs = MIDTRANS_TIMEOUT_MS,
+): Promise<"cancelled" | "no-transaction" | "refused"> {
+  const { status, json } = await call(
+    `${STATUS_API_URL}/${encodeURIComponent(orderNo)}/cancel`,
+    { method: "POST" },
+    serverKey,
+    timeoutMs,
+  );
+  // Midtrans puts its own code in the body, sometimes on an HTTP 200.
+  const code = typeof json.status_code === "string" ? json.status_code : "";
+  if (status === 404 || code === "404") return "no-transaction";
+  if (status === 412 || code === "412") return "refused";
+  if (status === 200 && code === "200" && json.transaction_status === "cancel")
+    return "cancelled";
+  throw new MidtransError(
+    `Midtrans cancel failed (HTTP ${status}${code ? `, code ${code}` : ""}${messages(json) ? `: ${messages(json)}` : ""})`,
+    status,
+  );
 }
 
 /**
