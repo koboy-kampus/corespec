@@ -397,6 +397,43 @@ lock the database side at once: `update public.payment_config set secret_hash = 
       browser says "Already verified by …". Checked on the preview, 25 Nov 2026.
 - [ ] The same from a phone: the pictures look the same as from the laptop.
 
+### Order statuses beyond Paid (Phase 21)
+
+What happens is in `docs/pi/status-pesanan.png`. Each of these on production
+(the webhook only reaches production), as Pelanggan Demo, then as an admin:
+
+- [ ] **The 5 old pending orders:** open `/admin/orders` once. They resolve
+      without SQL: the 3 without a Midtrans transaction become **Expired** ("No
+      method chosen"), the 2 with one take Midtrans's status (expect
+      **Expired**, "Expired by Midtrans"). At most 5 per page load, so one
+      load is enough. The filter chips show counts, e.g. "Expired (6)".
+- [ ] **Denied card:** pay with `4911 1111 1111 1113` (any future expiry, CVV
+      `123`, OTP `112233`). The order becomes **Failed** (red badge), the order
+      page says "The payment was declined." with a link to the builder, and
+      Admin → Orders shows "Declined".
+- [ ] **Retry after the deny:** in the same Snap pop-up, try again with the
+      good card `4811 1111 1111 1114`. Note what Snap allows. If Midtrans takes
+      the payment, the order becomes **Paid** (failed → paid is allowed); if it
+      doesn't, the order stays Failed and a new checkout works. Either way,
+      Paid never changes afterwards.
+- [ ] **Cancel with a method chosen:** start a checkout, choose BCA VA (don't
+      pay), close the pop-up. On the order page press **Cancel order** →
+      the dialog → **Cancel order**. The order becomes **Cancelled** ("You
+      cancelled this order."); the VA simulator now refuses that VA; Admin →
+      Orders says "Cancelled by buyer" and the detail page "Cancelled by the
+      buyer."; there's no Cancel button for the admin.
+- [ ] **Cancel with no method chosen:** start a checkout, close the pop-up at
+      once, then cancel from the order page: **Cancelled** (Midtrans had no
+      transaction; nothing to cancel there).
+- [ ] **Wait for expiry:** start a checkout, close the pop-up without choosing
+      a method, and leave it for more than 70 minutes. Then open `/orders`:
+      the order is **Expired** ("The payment window closed before a payment
+      method was chosen."), with no "Continue payment".
+- [ ] **Bot:** ask "kenapa pesanan saya expired?" in the chat: the checkout
+      answer lists the five statuses.
+- [ ] **Logs:** Vercel's logs for `/checkout`, `/orders`, `/orders/[id]` and
+      `/account` show no "unstable value `Date.now()`" after the deploy.
+
 ## Live chat (Phase 18)
 
 A logged-in user chats with the admin; a **rule-based bot** (no AI) answers
